@@ -56,9 +56,13 @@ export default function ProductDetailPage() {
 
         // Load related products from same category - optimized with limit
         if (data.category) {
-          const allProducts = await BaseCrudService.getAll<Products>('jewelleryproducts', {}, { limit: 20 });
+          const allProducts = await BaseCrudService.getAll<Products>('jewelleryproducts');
           const related = allProducts.items
-            .filter(p => p.category === data.category && p._id !== data._id)
+            .filter(p => {
+              if (p._id === data._id) return false;
+              const mine = (data.category || '').split(',').map(c => c.trim().toLowerCase());
+              return (p.category || '').split(',').some(c => mine.includes(c.trim().toLowerCase()));
+            })
             .slice(0, 4);
           setRelatedProducts(related);
         }

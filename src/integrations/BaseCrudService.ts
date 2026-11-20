@@ -27,37 +27,79 @@ function mapWixCategory(c: any): ShopbyCategory {
   };
 }
 
-// In-memory cache for dynamic category lookup from Wix
-let cachedCategoryMap: Record<string, string> | null = null;
-let lastCategoryFetch = 0;
+// ─── Category lookup (Wix Stores Categories API) ─────────────────────────────
+// Each product's `collectionIds` holds the IDs of the Wix Stores categories it
+// belongs to, so we only need a categoryId -> name map.
+const STORES_TREE = { appNamespace: '@wix/stores' } as const;
+const CACHE_MS = 60_000;
 
-async function getCategoryLookup(): Promise<Record<string, string>> {
+type CategoryLookup = Record<string, string>; // categoryId -> name
+
+let cachedLookup: CategoryLookup | null = null;
+let lastCategoryFetch = 0;
+let inflightLookup: Promise<CategoryLookup> | null = null;
+
+async function buildCategoryLookup(): Promise<CategoryLookup> {
+  const names: CategoryLookup = {};
+  let page = await wixClient.categories
+    .queryCategories({ treeReference: STORES_TREE })
+    .eq('visible', true)
+    .limit(100)
+    .find();
+  const add = (items: any[]) => items.forEach((c) => { if (c._id && c.name) names[c._id] = c.name; });
+  add(page.items);
+  while (page.hasNext()) {
+    page = await page.next();
+    add(page.items);
+  }
+  return names;
+}
+
+async function getCategoryLookup(): Promise<CategoryLookup> {
   const now = Date.now();
-  if (cachedCategoryMap && (now - lastCategoryFetch < 60000)) {
-    return cachedCategoryMap;
-  }
-  try {
-    const result = await wixClient.categories.queryCategories({
-      treeReference: { appNamespace: '@wix/stores' }
-    }).eq('visible', true).find();
-    
-    const map: Record<string, string> = {};
-    result.items.forEach(c => {
-      if (c._id && c.name) {
-        map[c._id] = c.name;
-      }
-    });
-    cachedCategoryMap = map;
-    lastCategoryFetch = now;
-    return map;
-  } catch (error) {
-    console.warn('Failed to load dynamic category map from Wix:', error);
-    return cachedCategoryMap || {};
-  }
+  if (cachedLookup && now - lastCategoryFetch < CACHE_MS) return cachedLookup;
+  if (inflightLookup) return inflightLookup;
+  inflightLookup = buildCategoryLookup()
+    .then((lookup) => {
+      cachedLookup = lookup;
+      lastCategoryFetch = Date.now();
+      return lookup;
+    })
+    .catch((error) => {
+      console.warn('Failed to load category lookup from Wix:', error);
+      return cachedLookup ?? {};
+    })
+    .finally(() => { inflightLookup = null; });
+  return inflightLookup;
+}
+
+// ─── Product list (all pages, cached) ────────────────────────────────────────
+let cachedProducts: any[] | null = null;
+let lastProductFetch = 0;
+let inflightProducts: Promise<any[]> | null = null;
+
+async function fetchAllProducts(): Promise<any[]> {
+  const now = Date.now();
+  if (cachedProducts && now - lastProductFetch < CACHE_MS) return cachedProducts;
+  if (inflightProducts) return inflightProducts;
+  inflightProducts = (async () => {
+    const all: any[] = [];
+    // Wix returns max 100 per page — keep paging so products beyond 100 aren't lost
+    let page = await wixClient.products.queryProducts().limit(100).find();
+    all.push(...page.items);
+    while (page.hasNext()) {
+      page = await page.next();
+      all.push(...page.items);
+    }
+    cachedProducts = all;
+    lastProductFetch = Date.now();
+    return all;
+  })().finally(() => { inflightProducts = null; });
+  return inflightProducts;
 }
 
 // ─── Map a Wix Stores product to the old Products entity shape ───────────────
-function mapWixProduct(p: any, collectionMap: Record<string, string> = {}): Products {
+function mapWixProduct(p: any, lookup?: CategoryLookup): Products {
   const media = p.media?.items ?? [];
   const mainImage = media[0]?.image?.url ?? p.media?.mainMedia?.image?.url ?? '';
   const gallery = media.slice(1).map((m: any) => m.image?.url ?? '');
@@ -66,14 +108,18 @@ function mapWixProduct(p: any, collectionMap: Record<string, string> = {}): Prod
   const priceDiscounted = p.price?.discountedPrice ?? priceOriginal;
   const hasDiscount = priceDiscounted < priceOriginal;
 
-  // Resolve category name(s) dynamically from Wix Store category IDs (collectionIds)
-  const matchedCategories = (p.collectionIds || [])
-    .map((id: string) => collectionMap[id])
-    .filter(Boolean);
+  // Resolve category name(s) from the product's category IDs (collectionIds),
+  // falling back to the old SKU -> category JSON. No more falling back
+  //    to the product name (that caused wrong/accidental category matches).
+  const fromCollections = (p.collectionIds || [])
+    .map((id: string) => lookup?.[id])
+    .filter(Boolean) as string[];
+  const fromSku = p.sku && (categoryMap as any)[p.sku] ? [String((categoryMap as any)[p.sku]).trim()] : [];
 
-  const categoryNames = matchedCategories.length > 0
-    ? matchedCategories.join(', ')
-    : ((p.sku && (categoryMap as any)[p.sku]) ? (categoryMap as any)[p.sku] : (p.name ?? ''));
+  const matchedCategories = Array.from(
+    new Set(fromCollections.map((n) => n.trim()))
+  );
+  const categoryNames = (matchedCategories.length > 0 ? matchedCategories : fromSku).join(', ');
 
   return {
     _id: p._id ?? '',
@@ -128,7 +174,7 @@ export const BaseCrudService = {
         const items = sortedItems.map((c, index) => ({
           _id: c._id ?? '',
           categoryName: c.name ?? '',
-          categoryImage: parseWixImageUrl(c.media?.mainMedia?.image?.url ?? ''),
+          categoryImage: parseWixImageUrl(c.image ?? (c as any).media?.mainMedia?.image?.url ?? ''),
           slug: c.slug ?? '',
           displayOrder: index + 1,
         })) as unknown as T[];
@@ -163,14 +209,12 @@ export const BaseCrudService = {
     }
 
     if (collectionId === 'jewelleryproducts') {
-      const categoryLookup = await getCategoryLookup();
-      const limit = options.limit ?? 200;
-      let query = wixClient.products.queryProducts();
-      if (limit) query = query.limit(limit > 100 ? 100 : limit);
-      
-      const result = await query.find();
-      const items = result.items.map(p => mapWixProduct(p, categoryLookup)) as unknown as T[];
-      return { items, hasNext: result.hasNext() };
+      const [categoryLookup, allProducts] = await Promise.all([getCategoryLookup(), fetchAllProducts()]);
+      const skip = options.skip ?? 0;
+      const limit = options.limit ?? allProducts.length;
+      const page = allProducts.slice(skip, skip + limit);
+      const items = page.map(p => mapWixProduct(p, categoryLookup)) as unknown as T[];
+      return { items, hasNext: skip + limit < allProducts.length };
     }
 
     try {

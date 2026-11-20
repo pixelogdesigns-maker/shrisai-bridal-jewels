@@ -127,7 +127,8 @@ export default function ShopPage() {
     try {
       setIsLoading(true);
       // Fetch more products to ensure we have enough after filtering
-      const result = await BaseCrudService.getAll<Products>('jewelleryproducts', {}, { limit: 100, skip });
+      // Load the full catalogue (paged internally); filtering happens below
+      const result = await BaseCrudService.getAll<Products>('jewelleryproducts');
 
       let filtered = result.items;
 
@@ -159,11 +160,12 @@ export default function ShopPage() {
         }
 
         if (categoryNameToMatch) {
-          filtered = filtered.filter(p => {
-            const productCategory = p.category?.toLowerCase().trim() || '';
-            // Match exactly or as substring for flexibility
-            return productCategory === categoryNameToMatch || productCategory.includes(categoryNameToMatch);
-          });
+          // A product can be in several categories ("Bangles, Bridal Sets") — match any one exactly
+          const normalize = (v: string) => v.toLowerCase().replace(/\s+/g, ' ').trim();
+          const target = normalize(categoryNameToMatch);
+          filtered = filtered.filter(p =>
+            (p.category || '').split(',').map(normalize).some(name => name === target)
+          );
         }
       }
 
@@ -185,7 +187,7 @@ export default function ShopPage() {
 
       setProducts(filtered);
       // Set hasNext based on whether we got a full batch (indicating more products exist)
-      setHasNext(result.hasNext && filtered.length > 0);
+      setHasNext(false); // everything is already loaded
 
       // Preload first 3 product images
       filtered.slice(0, 3).forEach(product => {
