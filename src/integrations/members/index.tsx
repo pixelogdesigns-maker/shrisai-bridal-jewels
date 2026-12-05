@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { Member, MemberContextType } from './types';
 import { MemberContext, useMemberContext } from './providers/MemberContext';
 import wixClient from '@/wixClient';
+import { resumeSignIn, startLogin } from '@/lib/wixSession';
 
 /**
  * MemberProvider component that wraps the app and provides member context
@@ -41,18 +42,14 @@ export function MemberProvider({ children }: { children: React.ReactNode }) {
     loadCurrentMember();
   }, [loadCurrentMember]);
 
+  // Finish a sign-in renewal started from checkout
+  useEffect(() => {
+    resumeSignIn().catch(error => console.error('Failed to resume sign-in:', error));
+  }, []);
+
   const login = useCallback(async () => {
     try {
-      // 1. Generate OAuth data to secure the login process
-      const redirectUrl = `${window.location.origin}/login-callback`;
-      const data = wixClient.auth.generateOAuthData(redirectUrl, window.location.href);
-      
-      // 2. Save state temporarily so the callback can verify it
-      localStorage.setItem('wix_oauth_data', JSON.stringify(data));
-      
-      // 3. Get the secure Wix login URL and redirect the user
-      const { authUrl } = await wixClient.auth.getAuthUrl(data);
-      window.location.href = authUrl;
+      await startLogin(window.location.href);
     } catch (error) {
       console.error('Failed to initiate login:', error);
     }

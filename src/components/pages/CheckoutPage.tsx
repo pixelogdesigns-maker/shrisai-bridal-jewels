@@ -6,8 +6,9 @@ import Footer from '@/components/Footer';
 import { motion } from 'framer-motion';
 import { ArrowLeft, ShoppingBag, Lock } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import wixClient from '@/wixClient';
+import { isSignInOld, restartSignIn } from '@/lib/wixSession';
 
 export default function CheckoutPage() {
   const navigate = useNavigate();
@@ -24,6 +25,29 @@ export default function CheckoutPage() {
     state: '',
     zipCode: '',
   });
+  const [isRenewingSignIn, setIsRenewingSignIn] = useState(false);
+  const hasCheckedSignIn = useRef(false);
+
+  // Returns true when the customer is being sent to sign in again
+  const renewOldSignIn = async () => {
+    if (!isSignInOld()) return false;
+    setIsRenewingSignIn(true);
+    try {
+      await restartSignIn('/checkout');
+      return true;
+    } catch (error) {
+      console.error('Failed to renew sign-in:', error);
+      setIsRenewingSignIn(false);
+      return false;
+    }
+  };
+
+  // Check as soon as checkout opens, before the customer types anything
+  useEffect(() => {
+    if (hasCheckedSignIn.current || items.length === 0) return;
+    hasCheckedSignIn.current = true;
+    renewOldSignIn();
+  }, [items.length]);
 
   if (items.length === 0) {
     return (
@@ -66,6 +90,9 @@ export default function CheckoutPage() {
       alert('Please fill in all required fields');
       return;
     }
+
+    // The page may have been left open long enough for the sign-in to get old
+    if (await renewOldSignIn()) return;
     
     try {
       await actions.checkout(); // Set isCheckingOut to true in local state
@@ -159,7 +186,14 @@ export default function CheckoutPage() {
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
           {/* Checkout Form */}
           <div className="lg:col-span-2">
-            {!isAuthenticated ? (
+            {isRenewingSignIn ? (
+              <div className="bg-white rounded-2xl p-12 shadow-lg text-center border-t-4 border-primary">
+                <div className="w-12 h-12 border-4 border-primary border-t-transparent rounded-full animate-spin mx-auto mb-6" />
+                <p className="font-paragraph text-foreground/70">
+                  Refreshing your sign-in for a secure checkout. You may be asked to log in again. Your cart is saved.
+                </p>
+              </div>
+            ) : !isAuthenticated ? (
               <motion.div
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}

@@ -2,6 +2,7 @@ import React, { useEffect, useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import wixClient from '@/wixClient';
 import { useMember } from '@/integrations';
+import { markSignedIn } from '@/lib/wixSession';
 
 export default function LoginCallbackPage() {
   const [error, setError] = useState<string | null>(null);
@@ -32,6 +33,7 @@ export default function LoginCallbackPage() {
         // 4. Set tokens in client and persist them to local storage
         wixClient.auth.setTokens(tokens);
         localStorage.setItem('wix_tokens', JSON.stringify(tokens));
+        markSignedIn();
         
         // Clean up temporary OAuth data
         localStorage.removeItem('wix_oauth_data');
