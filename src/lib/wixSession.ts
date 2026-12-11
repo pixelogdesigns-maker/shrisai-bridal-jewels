@@ -3,25 +3,35 @@ import wixClient from '@/wixClient';
 /**
  * Sign-in helpers.
  *
- * Returning customers with an old sign-in got "We couldn't load the checkout" on
- * the Wix payment page, and logging out and in again cleared it. Checkout uses
- * these helpers to do that for them.
+ * Customers who come back to the shop (a second visit) with their sign-in saved
+ * in the browser got "We couldn't load the checkout" on the Wix payment page,
+ * while customers who had just logged in were fine. Logging out and in again
+ * cleared it. So checkout does that for them, unless they logged in during this
+ * visit. The exact cause on the Wix side is not confirmed.
  */
 
 const SIGNED_IN_AT_KEY = 'wix_signed_in_at';
+const SIGNED_IN_THIS_VISIT_KEY = 'wix_signed_in_this_visit';
 const RESUME_PATH_KEY = 'wix_resume_sign_in_path';
-// Wix access tokens last 4 hours, so renew the sign-in a little before that.
-const MAX_SIGN_IN_AGE_MS = 3 * 60 * 60 * 1000;
+// A login this recent, made in this same visit, is trusted for payment.
+const MAX_SIGN_IN_AGE_MS = 60 * 60 * 1000;
 
 export function markSignedIn() {
   localStorage.setItem(SIGNED_IN_AT_KEY, String(Date.now()));
+  // sessionStorage is cleared when the tab is closed, so this marks "this visit".
+  sessionStorage.setItem(SIGNED_IN_THIS_VISIT_KEY, '1');
 }
 
+/**
+ * True when the customer is signed in but did not log in during this visit,
+ * or logged in too long ago. Checkout then renews the sign-in before payment.
+ */
 export function isSignInOld() {
   if (!wixClient.auth.loggedIn()) return false;
+  const signedInThisVisit = sessionStorage.getItem(SIGNED_IN_THIS_VISIT_KEY) === '1';
   // Sign-ins made before this change have no timestamp and count as old.
   const signedInAt = Number(localStorage.getItem(SIGNED_IN_AT_KEY) || 0);
-  return Date.now() - signedInAt > MAX_SIGN_IN_AGE_MS;
+  return !signedInThisVisit || Date.now() - signedInAt > MAX_SIGN_IN_AGE_MS;
 }
 
 export async function startLogin(returnUrl: string) {
