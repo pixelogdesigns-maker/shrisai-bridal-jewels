@@ -56,6 +56,11 @@ export default function ShopPage() {
   useEffect(() => {
     const categoryParam = searchParams.get('category');
     if (categoryParam) {
+      // Wait until the category list has loaded. Some slugs differ from the name
+      // (Heritage Watch has slug "watch"), so filtering before the list is ready
+      // finds no products.
+      if (isLoadingCategories) return;
+
       const paramLower = categoryParam.toLowerCase().trim();
       
       // If categories are loaded, try to find matching category
@@ -87,7 +92,7 @@ export default function ShopPage() {
       // Search will be applied in loadProducts
       setSkip(0);
     }
-  }, [searchParams, categoriesList]);
+  }, [searchParams, categoriesList, isLoadingCategories]);
 
   const priceRanges = useMemo(() => [
     { value: 'all', label: 'All Prices' },
